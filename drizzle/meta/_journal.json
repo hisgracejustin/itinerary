@@ -225,6 +225,13 @@
       "when": 1795329664125,
       "tag": "0031_member_invites",
       "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1797598178798,
+      "tag": "0032_protect_member_identity",
+      "breakpoints": true
     }
   ]
 }

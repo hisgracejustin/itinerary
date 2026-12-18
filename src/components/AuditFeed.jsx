@@ -28,6 +28,7 @@ const FIELD_LABELS = {
   date: 'Date',
   name: 'Name',
   members: 'Members',
+  email: 'email address',
   cancellation_policy: 'Cancellation policy',
   cancelled: 'Cancelled',
   retained_amount: 'Amount kept',
@@ -40,6 +41,7 @@ const ENTITY_NOUNS = {
   expense: 'expense',
   settlement: 'settlement',
   party: 'group',
+  member: 'member',
 }
 
 const subjectOf = (e) => [ENTITY_NOUNS[e.entity_type] ?? e.entity_type, e.entity_label].filter(Boolean).join(' ')

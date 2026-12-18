@@ -3,6 +3,7 @@ import { and, eq, gt, inArray, isNull, ne } from "drizzle-orm";
 import { db, tables, transaction, type Db } from "@/db";
 import { isAdmin } from "@/lib/authz";
 import { AppError } from "@/lib/errors";
+import { hasLinkedAccount, isUnclaimed, requireManageableMember } from "./member-identity";
 import { isPlaceholderEmail } from "@/lib/placeholder-email";
 import { userHasFootprint } from "@/lib/user-footprint";
 
@@ -52,20 +53,10 @@ export const inviteErrorCode = (err: unknown): InviteErrorCode =>
     (Object.keys(INVITE_ERRORS) as InviteErrorCode[]).find((k) => INVITE_ERRORS[k] === err.message)) ||
     "failed");
 
-/** Whether anyone can sign in to this account yet: a linked Google login or a PIN. */
+/** A cleared credential must never turn a protected account back into an invitee. */
 async function hasLogin(userId: string, q: Db = db): Promise<boolean> {
-  const [u] = await q
-    .select({ pin: tables.users.password_hash })
-    .from(tables.users)
-    .where(eq(tables.users.id, userId))
-    .limit(1);
-  if (u?.pin) return true;
-  const [link] = await q
-    .select({ x: tables.authAccounts.userId })
-    .from(tables.authAccounts)
-    .where(eq(tables.authAccounts.userId, userId))
-    .limit(1);
-  return !!link;
+  const [member] = await q.select().from(tables.users).where(eq(tables.users.id, userId));
+  return !member || !isUnclaimed(member, await hasLinkedAccount(q, userId));
 }
 
 /** Throws unless `caller` owns `tripId` (or is an admin) and `memberId` is on it. */
@@ -84,37 +75,6 @@ async function requireOwnerOfMembersTrip(caller: Caller, tripId: string, memberI
     .where(and(eq(tables.tripMembers.trip_id, tripId), eq(tables.tripMembers.user_id, memberId)))
     .limit(1);
   if (!onTrip) throw new AppError("They're not on this trip");
-}
-
-/**
- * Throws unless `caller` may invite or rename `memberId` from `tripId`: an owner
- * of it (or an admin), the person has never signed in, and — for anyone but an
- * admin — every other trip they're on is one the caller owns too.
- */
-export async function requireManageableMember(caller: Caller, tripId: string, memberId: string) {
-  await requireOwnerOfMembersTrip(caller, tripId, memberId);
-  if (await hasLogin(memberId)) throw new AppError("They already sign in themselves");
-  if (isAdmin(caller)) return;
-  const others = (
-    await db
-      .select({ trip_id: tables.tripMembers.trip_id })
-      .from(tables.tripMembers)
-      .where(and(eq(tables.tripMembers.user_id, memberId), ne(tables.tripMembers.trip_id, tripId)))
-  ).map((r) => r.trip_id);
-  if (!others.length) return;
-  const owned = await db
-    .select({ trip_id: tables.tripMembers.trip_id })
-    .from(tables.tripMembers)
-    .where(
-      and(
-        inArray(tables.tripMembers.trip_id, others),
-        eq(tables.tripMembers.user_id, caller.id),
-        eq(tables.tripMembers.role, "owner"),
-      ),
-    );
-  if (owned.length < others.length) {
-    throw new AppError("They're also on a trip you don't own, so only an admin can do this");
-  }
 }
 
 /**
@@ -159,10 +119,10 @@ async function senderStillCovers(
 
 /** A fresh link for `memberId` (replacing any earlier one). The token is returned once and never stored. */
 export async function createInvite(caller: Caller, tripId: string, memberId: string) {
-  await requireManageableMember(caller, tripId, memberId);
   const token = randomBytes(32).toString("base64url");
   const expiresAt = new Date(Date.now() + INVITE_DAYS * 86_400_000);
   await transaction(async (tx) => {
+    await requireManageableMember(tx, caller, tripId, memberId, "invite");
     await tx.delete(tables.memberInvites).where(eq(tables.memberInvites.user_id, memberId));
     await tx.insert(tables.memberInvites).values({
       user_id: memberId,
@@ -256,13 +216,23 @@ export async function redeemInvite(token: string, r: Redemption): Promise<{ user
   const email = r.email.trim().toLowerCase();
   if (!email || isPlaceholderEmail(email)) throw new AppError(INVITE_ERRORS.ownEmail);
 
+  // A PIN chosen by a link holder doesn't establish an admin's identity.
+  if (!r.verified && isAdmin({ email })) throw new AppError(INVITE_ERRORS.emailTaken);
+
   return transaction(async (tx) => {
+    // Same lock order as replacing a link or correcting the address. After
+    // waiting, the conditional UPDATE still has to find a live invitation.
+    const tokenHash = hashToken(token);
+    await tx.select({ id: tables.users.id }).from(tables.users)
+      .innerJoin(tables.memberInvites, eq(tables.memberInvites.user_id, tables.users.id))
+      .where(eq(tables.memberInvites.token_hash, tokenHash))
+      .for("update", { of: tables.users });
     const [invite] = await tx
       .update(tables.memberInvites)
       .set({ used_at: new Date() })
       .where(
         and(
-          eq(tables.memberInvites.token_hash, hashToken(token)),
+          eq(tables.memberInvites.token_hash, tokenHash),
           isNull(tables.memberInvites.used_at),
           gt(tables.memberInvites.expires_at, new Date()),
         ),
@@ -311,6 +281,7 @@ export async function redeemInvite(token: string, r: Redemption): Promise<{ user
       .update(tables.users)
       .set({
         email,
+        identity_protected: true,
         email_unverified: !r.verified,
         emailVerified: r.verified ? new Date() : null,
         ...(r.pinHash ? { password_hash: r.pinHash, failed_pin_attempts: 0, pin_locked_until: null } : {}),
@@ -330,14 +301,28 @@ export async function redeemInvite(token: string, r: Redemption): Promise<{ user
  * let that address's real owner in. Only a Google account already linked to it
  * may sign in there.
  */
-export async function googleMaySignIn(email: string, googleAccountId: string): Promise<boolean> {
+export async function googleMaySignIn(
+  email: string, googleAccountId: string, { claim = false } = {},
+): Promise<boolean> {
   const [user] = await db
-    .select({ id: tables.users.id, unverified: tables.users.email_unverified })
+    .select({ id: tables.users.id, unverified: tables.users.email_unverified, protected: tables.users.identity_protected })
     .from(tables.users)
     .where(eq(tables.users.email, email.trim().toLowerCase()))
     .limit(1);
   if (!user) return false;
-  if (!user.unverified) return true;
+  if (!user.unverified) {
+    if (!claim || user.protected) return true;
+    // Reserve the identity before Auth.js looks it up again and writes the
+    // account link. A racing owner correction either loses or invalidates this
+    // address check, so the old address cannot claim the corrected member.
+    const [reserved] = await db.update(tables.users).set({ identity_protected: true })
+      .where(and(
+        eq(tables.users.id, user.id),
+        eq(tables.users.email, email.trim().toLowerCase()),
+        eq(tables.users.email_unverified, false),
+      )).returning();
+    return !!reserved;
+  }
   const [linked] = await db
     .select({ x: tables.authAccounts.userId })
     .from(tables.authAccounts)

@@ -10,7 +10,8 @@ import { partySchema } from "@/lib/schemas";
 import { hashPin } from "@/lib/pin";
 import { AppError } from "@/lib/errors";
 import { userFootprint, userHasFootprint } from "@/lib/user-footprint";
-import { requireManageableMember } from "@/lib/invites";
+import { requireManageableMember } from "@/lib/member-identity";
+import { changeMemberEmail } from "@/lib/member-email";
 import { placeholderEmail } from "@/lib/placeholder-email";
 import {
   partyMemberIds,
@@ -64,6 +65,8 @@ export async function addTripMemberAction(input: unknown) {
             .select({ id: tables.users.id })
             .from(tables.users)
             .where(eq(tables.users.email, data.email))
+            // Don't attach a stale id if this email is being corrected.
+            .for("key share")
             .limit(1)
         : [];
 
@@ -109,10 +112,21 @@ const renameMemberSchema = z.object({
 export async function renameMemberAction(input: unknown) {
   return runAction(async (user) => {
     const data = renameMemberSchema.parse(input);
-    await requireManageableMember(user, data.trip_id, data.user_id);
-    await db.update(tables.users).set({ name: data.name }).where(eq(tables.users.id, data.user_id));
+    await transaction(async (tx) => {
+      await requireManageableMember(tx, user, data.trip_id, data.user_id, "rename");
+      await tx.update(tables.users).set({ name: data.name }).where(eq(tables.users.id, data.user_id));
+    });
     revalidateApp();
     return { user_id: data.user_id, name: data.name };
+  });
+}
+
+/** Owner correction only. The global admin's credential reset stays separate. */
+export async function changeMemberEmailAction(input: unknown) {
+  return runAction(async (user) => {
+    const result = await changeMemberEmail(user, input);
+    revalidateApp();
+    return result;
   });
 }
 
@@ -446,7 +460,7 @@ const updateMemberProfileSchema = z
 
 
 /**
- * Owner edits a member's display name and/or email. Changing the email unlinks
+ * Admin edits a member's display name and/or email. Changing the email unlinks
  * their existing login identities (the `accounts` rows) so the old Google login
  * can't reopen the account; on next sign-in Auth.js links the new address back
  * to the same `users` row by email (allowDangerousEmailAccountLinking).
@@ -480,6 +494,7 @@ export async function updateMemberProfileAction(input: unknown) {
       email?: string;
       emailVerified?: Date | null;
       email_unverified?: boolean;
+      identity_protected?: boolean;
       password_hash?: null;
       failed_pin_attempts?: number;
       pin_locked_until?: null;
@@ -508,6 +523,7 @@ export async function updateMemberProfileAction(input: unknown) {
       updates.emailVerified = null;
       // An admin vouches for the address, so Google may sign in to it again.
       updates.email_unverified = false;
+      updates.identity_protected = true;
       // The PIN was issued to the previous identity — clear it with the email.
       updates.password_hash = null;
       updates.failed_pin_attempts = 0;
@@ -567,7 +583,7 @@ const setMemberPinSchema = z.object({
 });
 
 /**
- * Owner sets/clears a member's login PIN (email + PIN sign-in for people
+ * Admin sets/clears a member's login PIN (email + PIN sign-in for people
  * without a Google account). Stores only the hash; also resets any lockout.
  */
 export async function setMemberPinAction(input: unknown) {
@@ -582,6 +598,7 @@ export async function setMemberPinAction(input: unknown) {
       .update(tables.users)
       .set({
         password_hash: passwordHash,
+        identity_protected: true,
         failed_pin_attempts: 0,
         pin_locked_until: null,
         // Any PIN change (set or clear) invalidates the old holder's sessions.

@@ -34,7 +34,7 @@ export const { handlers, auth, signIn, signOut } = NextAuth(async () => {
         ? [Google({ allowDangerousEmailAccountLinking: true })]
         : []),
       // Email + PIN login for members without a Google account. The PIN is set
-      // by a trip owner (Settings) and stored as an scrypt hash on `users`.
+      // by an admin or the invitee and stored as an scrypt hash on `users`.
       // 5 straight failures lock the account for 15 minutes (PINs are short).
       Credentials({
         id: "pin",
@@ -50,7 +50,7 @@ export const { handlers, auth, signIn, signOut } = NextAuth(async () => {
           const user = await db.query.users.findFirst({
             where: eq(tables.users.email, email),
           });
-          if (!user?.password_hash) return null;
+          if (!user?.password_hash || (user.email_unverified && isAdmin(user))) return null;
           const now = new Date();
           if (user.pin_locked_until && user.pin_locked_until > now) return null;
           if (!(await verifyPin(pin, user.password_hash))) {
@@ -94,13 +94,10 @@ export const { handlers, auth, signIn, signOut } = NextAuth(async () => {
               async authorize(credentials) {
                 const email = String(credentials?.email ?? "").toLowerCase();
                 if (!email) return null;
-                const existing = await db.query.users.findFirst({
-                  where: eq(tables.users.email, email),
-                });
-                if (existing) return existing;
                 const [user] = await db
                   .insert(tables.users)
-                  .values({ email, name: email.split("@")[0] })
+                  .values({ email, name: email.split("@")[0], identity_protected: true })
+                  .onConflictDoUpdate({ target: tables.users.email, set: { identity_protected: true } })
                   .returning();
                 return user;
               },
@@ -117,10 +114,10 @@ export const { handlers, auth, signIn, signOut } = NextAuth(async () => {
       // the bootstrap case, where the first admin has no row yet. The pin
       // provider already requires an existing row with a hash; dev login is
       // dev-only. Without this, Google sign-in is open registration.
-      async signIn({ user, account }) {
+      async signIn({ user, account, profile }) {
         if (account?.provider !== "google") return true;
         const email = user.email?.trim().toLowerCase();
-        if (!email) return false;
+        if (!email || profile?.email_verified !== true) return false;
         // Redeeming an invite link (src/actions/invites.ts set the cookie just
         // before sending them to Google): give the invited member account this
         // Google-verified address first, so Auth.js then links Google to it.
@@ -139,7 +136,7 @@ export const { handlers, auth, signIn, signOut } = NextAuth(async () => {
         if (isAdmin({ email })) return true;
         // Otherwise only an address that already has an account, and not one
         // someone merely typed in with a PIN (see googleMaySignIn).
-        return googleMaySignIn(email, account.providerAccountId);
+        return googleMaySignIn(email, account.providerAccountId, { claim: true });
       },
       // JWT session revocation (H6). Sessions are stateless, so an admin changing
       // a user's email/PIN can't otherwise reach their live cookie. Here we revoke
