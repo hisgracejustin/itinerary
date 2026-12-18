@@ -8,16 +8,17 @@ rewritten; this document describes the current state.
 
 ## Authentication
 
-NextAuth v5 (Auth.js), Google OAuth (open signup), JWT session strategy. Data
-access is gated per-trip via `trip_members`, not at sign-in; a small set of global
-admins (`ADMIN_EMAILS`) may edit another member's login identity.
+NextAuth v5 (Auth.js) uses JWT sessions. Google sign-in is available to
+existing accounts, invitees and configured admins. Membership in
+`trip_members` controls access to each trip. Global admins (`ADMIN_EMAILS`)
+can reset another member’s login credentials.
 
 - [`src/auth.config.ts`](../src/auth.config.ts) — edge-safe config (no DB): JWT
   strategy, `pages`, `authorized` + `session` callbacks (`token.sub → session.user.id`).
 - [`src/auth.ts`](../src/auth.ts) — full instance: Drizzle adapter, Google provider
   (`allowDangerousEmailAccountLinking`), a `jwt` callback that revokes tokens issued
-  before a user's `sessions_valid_after` cutoff (bumped on an admin email/PIN
-  change), and a **dev credentials** provider that is active only when
+  before a user’s `sessions_valid_after` cutoff (updated on email and PIN
+  changes), and a **dev credentials** provider that is active only when
   `AUTH_GOOGLE_ID` is unset (passwordless local sign-in).
 - [`src/proxy.ts`](../src/proxy.ts) — Next 16 middleware; the edge auth gate.
   Unauthenticated requests to app routes redirect to `/login`.
@@ -37,6 +38,18 @@ admins (`ADMIN_EMAILS`) may edit another member's login identity.
   becomes that member. Links are 256-bit, stored hashed, single-use, expire
   after 7 days, and are re-checked when used. An email typed in with a PIN is
   marked `email_unverified`, so Google sign-in can't reach it by email.
+- **Correcting an email before sign-in.** In Settings → Trips → People, an
+  owner can add or correct an unclaimed member’s email if they own every
+  affected trip. The owner reviews the address and list of trips. Saving
+  grants the same Google sign-in access as adding someone by email. Nothing
+  is sent. The [correction](../src/lib/member-email.ts) keeps the member ID,
+  cancels pending invites, revokes older sessions and logs the change on
+  every affected trip without retaining the addresses in history. Existing
+  accounts and reserved admin addresses cannot be used as destinations.
+  Migration `0032` protects accounts with evidence of previous use or admin
+  credential changes. Signing in, redeeming an invite or having credentials
+  managed by an admin makes this protection permanent, even if a PIN is
+  cleared later.
 
 ## Data layer
 

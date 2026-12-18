@@ -14,7 +14,7 @@ import { getAuditForEntity, getAuditForTrip } from "@/lib/queries";
  * own trip); a reader who fails it gets an empty feed, not an error.
  */
 
-const entityTypeSchema = z.enum(["booking", "expense", "settlement", "party"]);
+const entityTypeSchema = z.enum(["booking", "expense", "settlement", "party", "member"]);
 
 export async function getEntityAuditAction(entityType: unknown, entityId: unknown) {
   return runAction(async (user) =>

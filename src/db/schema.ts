@@ -40,7 +40,10 @@ export const users = pgTable("users", {
   email: text("email").unique().notNull(),
   emailVerified: timestamp("email_verified", { withTimezone: true }),
   image: text("image"),
-  // Email+PIN login for members without a Google account. Set by a trip owner,
+  // Once a login is established or an admin manages credentials, owners can
+  // never reclaim this identity, even after its PIN or Google link is removed.
+  identity_protected: boolean("identity_protected").notNull().default(false),
+  // Email+PIN login for members without a Google account. Set by an admin or invitee,
   // verified by the "pin" Credentials provider. `salt:hash` scrypt format.
   password_hash: text("password_hash"),
   failed_pin_attempts: integer("failed_pin_attempts").notNull().default(0),
@@ -836,7 +839,7 @@ export type NewFxRate = typeof fxRates.$inferInsert;
 // Plain text columns rather than pg enums: an audit row must still be insertable
 // when a future entity type or action word isn't in the enum yet — a failed
 // audit insert would roll back the write it describes (see lib/audit.ts).
-export type AuditEntityType = "booking" | "expense" | "settlement" | "party";
+export type AuditEntityType = "booking" | "expense" | "settlement" | "party" | "member";
 export type AuditAction = "created" | "updated" | "deleted";
 export type AuditLog = typeof auditLog.$inferSelect;
 export type NewAuditLog = typeof auditLog.$inferInsert;

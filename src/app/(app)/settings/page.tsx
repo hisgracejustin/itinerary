@@ -12,7 +12,7 @@ export default async function SettingsRoute() {
   // signed in but were never added to a trip, who are invisible in the
   // trip-derived roster. Never fetched for anyone else.
   const [trips, allPeople] = await Promise.all([
-    getTripsWithMembers(user.id),
+    getTripsWithMembers(user.id, { forSettings: true }),
     admin ? getAllPeopleForAdmin() : Promise.resolve(null),
   ]);
   return <Settings trips={trips} currentUserId={user.id} isAdmin={admin} allPeople={allPeople} />;

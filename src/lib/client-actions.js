@@ -35,6 +35,7 @@ import {
   setMemberPartyAction,
   setMemberSharesCostsAction,
   renameMemberAction,
+  changeMemberEmailAction,
 } from "@/actions/members";
 import { createMemberInviteAction, cancelMemberInviteAction } from "@/actions/invites";
 import {
@@ -72,6 +73,7 @@ export const setMyAvatar = async (input) => unwrap(await setMyAvatarAction(input
 export const setMemberAvatar = async (input) => unwrap(await setMemberAvatarAction(input));
 export const deleteUser = async (input) => unwrap(await deleteUserAction(input));
 export const setMemberSharesCosts = async (input) => unwrap(await setMemberSharesCostsAction(input));
+export const changeMemberEmail = async (input) => unwrap(await changeMemberEmailAction(input));
 export const renameMember = async (input) => unwrap(await renameMemberAction(input));
 export const createMemberInvite = async (input) => unwrap(await createMemberInviteAction(input));
 export const cancelMemberInvite = async (input) => unwrap(await cancelMemberInviteAction(input));

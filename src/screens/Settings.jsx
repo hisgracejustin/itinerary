@@ -5,7 +5,7 @@ import {
   createTrip, updateTrip, deleteTrip,
   addTripMember, removeTripMember, setTripMemberRole, updateMemberProfile, setMemberPin, setMyAvatar, setMemberAvatar, deleteUser,
   createParty, renameParty, deleteParty, getTripAudit, setMemberSharesCosts,
-  renameMember, createMemberInvite, cancelMemberInvite,
+  renameMember, changeMemberEmail, createMemberInvite, cancelMemberInvite,
 } from '@/lib/client-actions'
 import { CURRENCIES, HOME_CURRENCY } from '../lib/currencies'
 import { friendlyError } from '../lib/friendlyError'
@@ -826,7 +826,7 @@ function TripCard({ trip, allPeople, currentUserId, isAdmin = false, collapsed =
         <ul className="space-y-1 mb-3">
           {trip.members.map((m) => (
             <MemberRow
-              key={m.id}
+              key={`${m.id}:${m.email}`}
               m={m}
               trip={trip}
               currentUserId={currentUserId}
@@ -1028,15 +1028,15 @@ function TripHistory({ tripId }) {
 }
 
 /**
- * One person in a trip card's People list — trip-scoped concerns only: role
- * select and remove (owners), plus the party badge. Person-level editing
- * (name/email/PIN/avatar) lives in the global People card up top.
+ * Trip roster controls, including owner corrections for unclaimed members.
+ * Admin credential resets stay in the global People card.
  */
 function MemberRow({ m, trip, currentUserId, isOwner, lastOwner, partyById, busy, run }) {
   const { ask, dialog: confirmDialog } = useConfirmDanger()
-  // Nobody has signed in as them yet (no Google login, no PIN): their owner can
-  // send them an invite link, or fix their name. The server checks the rest.
-  const notSignedIn = !m.has_account && !m.has_pin && m.id !== currentUserId
+  const notSignedIn = m.unclaimed && m.id !== currentUserId
+  const [editingEmail, setEditingEmail] = useState(false)
+  const [emailDraft, setEmailDraft] = useState('')
+  const email = emailDraft.trim().toLowerCase()
   const nameOnly = isPlaceholderEmail(m.email)
   // The link exists only right after it's made: just its hash is stored.
   const [invite, setInvite] = useState(null)
@@ -1067,6 +1067,37 @@ function MemberRow({ m, trip, currentUserId, isOwner, lastOwner, partyById, busy
     if (!name) return
     const ok = await run(() => renameMember({ trip_id: trip.id, user_id: m.id, name }), `Renamed to ${name}`)
     if (ok) setRenaming(false)
+  }
+  const saveEmail = async (event) => {
+    event.preventDefault()
+    const trips = m.email_trips
+    if (!email || !trips?.length || email === m.email.toLowerCase()) return
+    const confirmed = await ask({
+      title: `${nameOnly ? 'Add' : 'Change'} email for ${memberLabel(m)}?`,
+      icon: (
+        <svg className="w-7 h-7 text-red-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+          <rect x="3" y="5" width="18" height="14" rx="2" />
+          <path d="m4 7 8 6 8-6" strokeLinejoin="round" />
+        </svg>
+      ),
+      message: (
+        <span className="block break-words max-h-[45vh] overflow-y-auto">
+          {!nameOnly && <span className="block mb-2">This replaces {m.email}.</span>}
+          Whoever owns <strong>{email}</strong> can sign in with Google as {memberLabel(m)}
+          {' '}and access {trips.length === 1 ? 'this trip' : `all ${trips.length} trips`}, including past costs.
+          <span className="block font-medium my-2">{trips.map((t) => t.name).join(' · ')}</span>
+          No email will be sent. Any existing invite link will stop working.
+        </span>
+      ),
+      confirmLabel: nameOnly ? 'Add email' : 'Change email',
+    })
+    if (!confirmed) return
+    await run(() => changeMemberEmail({
+      trip_id: trip.id, user_id: m.id, expected_email: m.email,
+      expected_trip_ids: trips.map((t) => t.id), email,
+    }), `Email updated for ${memberLabel(m)}`)
+    // The updated address remounts every copy of this member row, clearing
+    // the old invite link even on another trip's card.
   }
   const copy = async () => {
     try {
@@ -1200,10 +1231,25 @@ function MemberRow({ m, trip, currentUserId, isOwner, lastOwner, partyById, busy
                 Cancel invite
               </button>
             )}
+            {m.email_trips && !editingEmail && (
+              <button
+                type="button"
+                onClick={() => {
+                  setRenaming(false)
+                  setEmailDraft(shownEmail(m.email) ?? '')
+                  setEditingEmail(true)
+                }}
+                disabled={busy}
+                className="font-medium text-primary hover:underline disabled:opacity-40"
+              >
+                {nameOnly ? 'Add email' : 'Change email'}
+              </button>
+            )}
             {!renaming && (
               <button
                 type="button"
                 onClick={() => {
+                  setEditingEmail(false)
                   setNameDraft(m.name || '')
                   setRenaming(true)
                 }}
@@ -1214,6 +1260,25 @@ function MemberRow({ m, trip, currentUserId, isOwner, lastOwner, partyById, busy
               </button>
             )}
           </div>
+          {editingEmail && m.email_trips && (
+            <form onSubmit={saveEmail} className="flex flex-wrap items-center justify-end gap-2">
+              <input
+                type="email"
+                autoFocus
+                required
+                autoComplete="off"
+                autoCapitalize="none"
+                maxLength={254}
+                value={emailDraft}
+                onChange={(e) => setEmailDraft(e.target.value)}
+                aria-label={`New email for ${memberLabel(m)}`}
+                placeholder="Email address"
+                className="mat-input text-sm basis-full sm:flex-1 min-w-0"
+              />
+              <button type="button" onClick={() => setEditingEmail(false)} className="mat-btn-outlined text-xs">Cancel</button>
+              <button type="submit" disabled={busy || !email || email === m.email.toLowerCase()} className="mat-btn-filled text-xs disabled:opacity-40">Review</button>
+            </form>
+          )}
           {renaming && (
             <form onSubmit={saveName} className="flex gap-2">
               <input

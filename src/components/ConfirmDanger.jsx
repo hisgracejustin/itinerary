@@ -12,6 +12,7 @@ import { createPortal } from 'react-dom'
  */
 export default function ConfirmDanger({
   title,
+  icon,
   message,
   confirmLabel = 'Delete',
   cancelLabel = 'Cancel',
@@ -83,9 +84,9 @@ export default function ConfirmDanger({
         onClick={(e) => e.stopPropagation()}
       >
         <div className="w-14 h-14 rounded-full bg-red-50 flex items-center justify-center mx-auto mb-4">
-          <svg className="w-7 h-7 text-red-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          {icon ?? <svg className="w-7 h-7 text-red-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-          </svg>
+          </svg>}
         </div>
         <h3 id="confirm-danger-title" className="text-lg font-medium text-on-surface mb-2">
           {title}
@@ -131,6 +132,7 @@ export function useConfirmDanger() {
     return new Promise((resolve) => {
       setPending({
         title: opts.title,
+        icon: opts.icon,
         message: opts.message ?? null,
         confirmLabel: opts.confirmLabel ?? 'Delete',
         cancelLabel: opts.cancelLabel ?? 'Cancel',
@@ -147,6 +149,7 @@ export function useConfirmDanger() {
   const dialog = pending ? (
     <ConfirmDanger
       title={pending.title}
+      icon={pending.icon}
       message={pending.message}
       confirmLabel={pending.confirmLabel}
       cancelLabel={pending.cancelLabel}

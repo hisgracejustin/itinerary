@@ -7,10 +7,9 @@ const ALL_ROLES: TripRole[] = ["owner", "editor", "viewer"];
 export const WRITE_ROLES: TripRole[] = ["owner", "editor"];
 
 // Global admins, by email (comma-separated env var, case-insensitive). Trip
-// ownership is per-trip and self-granted (anyone can create a trip), so it must
-// NOT gate person-level identity writes (PIN, email, avatar) — otherwise any
-// user could add a victim to a trip they own and take over the account. Those
-// writes are admin-only. Unset ⇒ nobody is admin ⇒ those actions all refuse.
+// ownership is self-granted and must never authorize account resets. The
+// separate owner correction flow can only touch unclaimed members on trips
+// the caller owns (see member-identity.ts).
 const ADMIN_EMAILS = (process.env.ADMIN_EMAILS ?? "")
   .split(",")
   .map((e) => e.trim().toLowerCase())

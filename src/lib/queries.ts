@@ -1,6 +1,7 @@
-import { and, asc, count, desc, eq, getTableColumns, gt, inArray, isNotNull, isNull, or } from "drizzle-orm";
+import { and, asc, count, desc, eq, getTableColumns, gt, inArray, isNotNull, isNull, notInArray, or } from "drizzle-orm";
 import { db, tables } from "@/db";
 import { isAdmin } from "./authz";
+import { isUnclaimed } from "./member-identity";
 import { personLabel } from "./audit";
 import type { AuditEntityType, AuditLog } from "@/db/schema";
 
@@ -265,7 +266,7 @@ export function getTodosForUser(userId: string, tripId?: TripFilter) {
  * own role on it — the Settings screen's data. One membership query plus one
  * member/user join, stitched in memory rather than N queries per trip.
  */
-export async function getTripsWithMembers(userId: string) {
+export async function getTripsWithMembers(userId: string, { forSettings = false } = {}) {
   const trips = await getTripsForUser(userId);
   if (trips.length === 0) return [];
 
@@ -282,6 +283,9 @@ export async function getTripsWithMembers(userId: string) {
       email: tables.users.email,
       image: tables.users.image,
       password_hash: tables.users.password_hash,
+      identity_protected: tables.users.identity_protected,
+      emailVerified: tables.users.emailVerified,
+      email_unverified: tables.users.email_unverified,
     })
     .from(tables.tripMembers)
     .innerJoin(tables.users, eq(tables.users.id, tables.tripMembers.user_id))
@@ -340,12 +344,40 @@ export async function getTripsWithMembers(userId: string) {
     partiesByTrip.set(p.trip_id, list);
   }
 
+  // Only Settings needs the confirmation scope. A trip the caller doesn't
+  // own disqualifies the member without disclosing that trip's id or name.
+  const emailTrips = new Map<string, { id: string; name: string }[]>();
+  if (forSettings) {
+    const owned = trips.filter((t) => byTrip.get(t.id)?.some((m) => m.id === userId && m.role === "owner"));
+    for (const { id, name } of owned) {
+      for (const m of byTrip.get(id) ?? []) {
+        if (m.id === userId || !isUnclaimed(m, withAccount.has(m.id))) continue;
+        const scope = emailTrips.get(m.id) ?? [];
+        scope.push({ id, name });
+        emailTrips.set(m.id, scope);
+      }
+    }
+    if (emailTrips.size) {
+      const others = await db.select({ id: tables.tripMembers.user_id }).from(tables.tripMembers)
+        .where(and(
+          inArray(tables.tripMembers.user_id, [...emailTrips.keys()]),
+          notInArray(tables.tripMembers.trip_id, owned.map((t) => t.id)),
+        ));
+      for (const m of others) emailTrips.delete(m.id);
+    }
+  }
+
   return trips.map((trip) => {
-    const members = (byTrip.get(trip.id) ?? []).map(({ trip_id: _t, password_hash, ...m }) => ({
-      ...m,
+    const members = (byTrip.get(trip.id) ?? []).map((m) => ({
+      id: m.id, name: m.name, email: m.email, image: m.image,
+      role: m.role, party_id: m.party_id, shares_costs: m.shares_costs,
       has_account: withAccount.has(m.id),
-      has_pin: !!password_hash,
+      has_pin: !!m.password_hash,
       invite_expires_at: inviteExpiry.get(m.id) ?? null,
+      ...(forSettings && {
+        unclaimed: isUnclaimed(m, withAccount.has(m.id)),
+        email_trips: emailTrips.get(m.id) ?? null,
+      }),
     }));
     return {
       ...trip,
